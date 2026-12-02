@@ -1,0 +1,169 @@
+"""Đo TrapCount.
+
+    python src/evaluate.py --split val --pick-threshold   # chọn ngưỡng, ghi models/conf.txt
+    python src/evaluate.py --split test                    # đo MỘT lần sau khi chốt model + ngưỡng
+    python src/evaluate.py --split test --gt-as-pred       # tự kiểm pipeline khi chưa có model
+    python src/evaluate.py --split test --review           # vẽ nhãn thật lên ảnh để soát tay
+
+Chỉ số: recall / precision cấp ảnh theo lớp, sai số đếm theo camera (so với đếm từ nhãn thật), mAP (Ultralytics).
+"""
+import argparse
+import json
+from pathlib import Path
+
+import count as C
+
+ROOT = C.ROOT
+DOCS = ROOT / "docs"
+MIN_RECALL = 0.85
+
+
+def image_metrics(records, preds, gts, conf):
+    out = {}
+    for c, name in enumerate(C.CLASSES):
+        tp = fp = fn = 0
+        for r in records:
+            g = any(d["cls"] == c for d in gts.get(r["image_id"], []))
+            p = any(d["cls"] == c and d["conf"] >= conf for d in preds.get(r["image_id"], []))
+            tp += g and p
+            fp += p and not g
+            fn += g and not p
+        out[name] = {"recall": tp / (tp + fn) if tp + fn else 0.0,
+                     "precision": tp / (tp + fp) if tp + fp else 0.0, "tp": tp, "fp": fp, "fn": fn}
+    return out
+
+
+def evaluate(records, preds, gts, conf):
+    spans = C.camera_spans()
+    gt_rows = C.summarize(records, C.count_events(records, gts, 1.0), spans)
+    app_rows = C.summarize(records, C.count_events(records, preds, conf), spans)
+    return image_metrics(records, preds, gts, conf), C.count_error(app_rows, gt_rows)
+
+
+def pick_threshold(records, preds, gts):
+    """Ngưỡng có sai số đếm nhỏ nhất trong các ngưỡng giữ recall mọi lớp >= 0.85; không có thì lấy ngưỡng có recall nhỏ nhất cao nhất."""
+    rows = []
+    for t in [x / 100 for x in range(5, 91, 5)]:
+        m, err = evaluate(records, preds, gts, t)
+        rows.append({"conf": t, "count_error": round(err, 4), "min_recall": round(min(v["recall"] for v in m.values()), 4),
+                     **{f"{n}_recall": round(m[n]["recall"], 4) for n in C.CLASSES},
+                     **{f"{n}_precision": round(m[n]["precision"], 4) for n in C.CLASSES}})
+    ok = [r for r in rows if r["min_recall"] >= MIN_RECALL]
+    best = min(ok, key=lambda r: (r["count_error"], -r["conf"])) if ok else max(rows, key=lambda r: r["min_recall"])
+    return best, rows
+
+
+def draw(record, gts, preds, conf, path):
+    from PIL import Image, ImageDraw
+
+    im = Image.open(record["path"]).convert("RGB")
+    sx = im.width / record.get("orig_w", im.width)
+    d = ImageDraw.Draw(im)
+    for det, color in [(x, (0, 200, 0)) for x in gts] + [(x, (230, 30, 30)) for x in preds if x["conf"] >= conf]:
+        box = [v * sx for v in det["xyxy"]]
+        d.rectangle(box, outline=color, width=max(2, im.width // 300))
+        label = C.CLASSES[det["cls"]] + ("" if color[1] == 200 else f" {det['conf']:.2f}")
+        d.text((box[0] + 4, box[1] + 4), label, fill=color)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    im.save(path, quality=85)
+
+
+def save_errors(records, preds, gts, conf, out_dir, limit=12):
+    """Ảnh lỗi (xanh = nhãn thật, đỏ = dự đoán) để phân tích ở mục 4 REPORT."""
+    n = 0
+    for r in records:
+        g = {d["cls"] for d in gts.get(r["image_id"], [])}
+        p = {d["cls"] for d in preds.get(r["image_id"], []) if d["conf"] >= conf}
+        if g != p and Path(r["path"]).exists():
+            kind = "bo_sot" if g - p else "bao_nham"
+            draw(r, gts.get(r["image_id"], []), preds.get(r["image_id"], []), conf,
+                 out_dir / f"{kind}_{Path(r['path']).stem}.jpg")
+            n += 1
+            if n >= limit:
+                break
+    return n
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--split", choices=["val", "test"], required=True)
+    ap.add_argument("--pick-threshold", action="store_true")
+    ap.add_argument("--gt-as-pred", action="store_true", help="dùng nhãn thật làm dự đoán để tự kiểm code")
+    ap.add_argument("--review", action="store_true", help="vẽ nhãn thật lên ảnh vào data/review/<split>/")
+    ap.add_argument("--weights", default=ROOT / "models" / "final.pt", type=Path)
+    args = ap.parse_args()
+
+    records = C.records_from_manifest(args.split)
+    gts = C.gt_detections()
+    sizes = {i["id"]: i["width"] for i in json.loads((ROOT / "data" / "swg_3class.json").read_text(encoding="utf-8"))["images"]}
+    for r in records:
+        r["orig_w"] = sizes.get(r["image_id"])  # nhãn theo kích thước gốc, ảnh có thể đã thu nhỏ khi tải
+
+    if args.review:
+        out = ROOT / "data" / "review" / args.split
+        done = [r for r in records if Path(r["path"]).exists()]
+        for r in done:
+            draw(r, gts.get(r["image_id"], []), [], 1.0, out / Path(r["path"]).name)
+        print(f"đã vẽ {len(done)}/{len(records)} ảnh vào {out}")
+        return
+
+    if args.gt_as_pred:
+        preds, missing = gts, 0
+    else:
+        cache = ROOT / "data" / f"preds_{args.split}.json"
+        if cache.exists() and cache.stat().st_mtime > args.weights.stat().st_mtime:
+            preds, missing = json.loads(cache.read_text(encoding="utf-8")), 0
+        else:
+            preds, missing = C.yolo_detections(records, args.weights)
+            cache.write_text(json.dumps(preds), encoding="utf-8")
+        # tỷ lệ box YOLO (theo ảnh đã thu nhỏ) về kích thước gốc của nhãn
+        for r in records:
+            s = r["orig_w"] and Path(r["path"]).exists() and r["orig_w"] / _width(r["path"])
+            for d in preds.get(r["image_id"], []):
+                if s and not d.get("scaled"):
+                    d["xyxy"] = [v * s for v in d["xyxy"]]
+                    d["scaled"] = True
+        if missing:
+            print(f"CẢNH BÁO: {missing} ảnh chưa tải, bị bỏ khỏi phép đo")
+            records = [r for r in records if Path(r["path"]).exists()]
+
+    if args.pick_threshold:
+        if args.gt_as_pred:
+            raise SystemExit("--pick-threshold cần model thật, không dùng với --gt-as-pred")
+        best, rows = pick_threshold(records, preds, gts)
+        C.write_csv(rows, DOCS / "val-threshold.csv")
+        (ROOT / "models").mkdir(exist_ok=True)
+        (ROOT / "models" / "conf.txt").write_text(f"{best['conf']}\n", encoding="utf-8")
+        print(f"ngưỡng chọn trên {args.split}: {best['conf']} · sai số đếm {best['count_error']:.1%} · recall nhỏ nhất {best['min_recall']:.3f}")
+        print(f"bảng quét: {DOCS / 'val-threshold.csv'} · ghi models/conf.txt")
+        return
+
+    conf = 1.0 if args.gt_as_pred else C.read_conf()
+    metrics, err = evaluate(records, preds, gts, conf)
+    lines = [f"split={args.split} · {len(records)} ảnh · {len({r['camera'] for r in records})} camera · conf={conf}"]
+    lines += [f"{n}: recall={m['recall']:.3f} precision={m['precision']:.3f} (tp={m['tp']} fp={m['fp']} fn={m['fn']})"
+              for n, m in metrics.items()]
+    lines.append(f"Sai số đếm theo camera = {err:.3f}")
+    if not args.gt_as_pred:
+        from ultralytics import YOLO
+
+        res = YOLO(str(args.weights)).val(data=str(ROOT / "data" / "data.yaml"), split=args.split, workers=0, verbose=False)
+        lines.append(f"mAP50 = {res.box.map50:.3f} · mAP50-95 = {res.box.map:.3f}")
+        n_err = save_errors(records, preds, gts, conf, DOCS / "errors" / args.split)
+        lines.append(f"ảnh lỗi: docs/errors/{args.split}/ ({n_err} ảnh)")
+    min_recall = min(m["recall"] for m in metrics.values())
+    lines.append(f"Kết quả {args.split}: Recall (nhỏ nhất 3 lớp) = {min_recall:.3f}")
+    print("\n".join(lines))
+    if not args.gt_as_pred:
+        (DOCS / f"{args.split}-metrics.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _width(path):
+    from PIL import Image
+
+    with Image.open(path) as im:
+        return im.width
+
+
+if __name__ == "__main__":
+    main()

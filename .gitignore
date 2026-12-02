@@ -6,3 +6,11 @@ runs/
 .env
 dataset/labels/*.cache
 /yolo26n.pt
+data/images/
+data/**/*.part
+data/preds_*.json
+data/review/
+data/labels/*.cache
+data/labels/
+data/data.yaml
+data/failed.txt
