@@ -14,3 +14,4 @@ data/labels/*.cache
 data/labels/
 data/data.yaml
 data/failed.txt
+data/sightings*.csv

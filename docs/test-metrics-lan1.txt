@@ -1,0 +1,8 @@
+split=test · 2529 ảnh · 206 camera · conf=0.05
+chim: recall=0.855 precision=0.600 (tp=488 fp=325 fn=83)
+khi: recall=0.941 precision=0.710 (tp=654 fp=267 fn=41)
+chon: recall=0.914 precision=0.625 (tp=543 fp=326 fn=51)
+Sai số đếm theo camera = 0.581
+mAP50 = 0.732 · mAP50-95 = 0.491
+ảnh lỗi: docs/errors/test/ (12 ảnh)
+Kết quả test: Recall (nhỏ nhất 3 lớp) = 0.855

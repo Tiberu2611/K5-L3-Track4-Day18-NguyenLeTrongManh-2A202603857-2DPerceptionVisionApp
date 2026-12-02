@@ -1,10 +1,12 @@
 """Đo TrapCount.
 
-    python src/evaluate.py --split val --pick-threshold   # chọn ngưỡng, ghi models/conf.txt
-    python src/evaluate.py --split test                    # đo MỘT lần sau khi chốt model + ngưỡng
+    python src/evaluate.py --split val --pick-threshold --weights models/baseline.pt   # chọn ngưỡng trên val
+    python src/evaluate.py --split test --weights models/final.pt --tag lan2            # đo MỘT lần sau khi chốt
     python src/evaluate.py --split test --gt-as-pred       # tự kiểm pipeline khi chưa có model
     python src/evaluate.py --split test --review           # vẽ nhãn thật lên ảnh để soát tay
 
+Kết quả ghi theo tag (mặc định = tên file weights): docs/val-threshold-<tag>.csv, docs/val-summary-<tag>.json,
+models/conf-<tag>.txt, docs/<split>-metrics-<tag>.txt, docs/errors/<split>-<tag>/.
 Chỉ số: recall / precision cấp ảnh theo lớp, sai số đếm theo camera (so với đếm từ nhãn thật), mAP (Ultralytics).
 """
 import argparse
@@ -15,7 +17,7 @@ import count as C
 
 ROOT = C.ROOT
 DOCS = ROOT / "docs"
-MIN_RECALL = 0.85
+RECALL_FLOORS = (0.85, 0.80)  # thử mức 0.85 trước, không ngưỡng nào đạt thì hạ xuống 0.80
 
 
 def image_metrics(records, preds, gts, conf):
@@ -41,16 +43,19 @@ def evaluate(records, preds, gts, conf):
 
 
 def pick_threshold(records, preds, gts):
-    """Ngưỡng có sai số đếm nhỏ nhất trong các ngưỡng giữ recall mọi lớp >= 0.85; không có thì lấy ngưỡng có recall nhỏ nhất cao nhất."""
+    """Ngưỡng có sai số đếm nhỏ nhất trong các ngưỡng giữ recall mọi lớp >= 0.85; không có thì >= 0.80;
+    vẫn không có thì lấy ngưỡng có recall nhỏ nhất cao nhất. Trả về (dòng tốt nhất, mức recall đã dùng, bảng quét)."""
     rows = []
     for t in [x / 100 for x in range(5, 91, 5)]:
         m, err = evaluate(records, preds, gts, t)
         rows.append({"conf": t, "count_error": round(err, 4), "min_recall": round(min(v["recall"] for v in m.values()), 4),
                      **{f"{n}_recall": round(m[n]["recall"], 4) for n in C.CLASSES},
                      **{f"{n}_precision": round(m[n]["precision"], 4) for n in C.CLASSES}})
-    ok = [r for r in rows if r["min_recall"] >= MIN_RECALL]
-    best = min(ok, key=lambda r: (r["count_error"], -r["conf"])) if ok else max(rows, key=lambda r: r["min_recall"])
-    return best, rows
+    for floor in RECALL_FLOORS:
+        ok = [r for r in rows if r["min_recall"] >= floor]
+        if ok:
+            return min(ok, key=lambda r: (r["count_error"], -r["conf"])), floor, rows
+    return max(rows, key=lambda r: r["min_recall"]), None, rows
 
 
 def draw(record, gts, preds, conf, path):
@@ -91,7 +96,10 @@ def main():
     ap.add_argument("--gt-as-pred", action="store_true", help="dùng nhãn thật làm dự đoán để tự kiểm code")
     ap.add_argument("--review", action="store_true", help="vẽ nhãn thật lên ảnh vào data/review/<split>/")
     ap.add_argument("--weights", default=ROOT / "models" / "final.pt", type=Path)
+    ap.add_argument("--tag", help="tên dùng cho file kết quả, mặc định = tên file weights")
+    ap.add_argument("--conf-file", default=ROOT / "models" / "conf.txt", type=Path, help="ngưỡng dùng khi đo")
     args = ap.parse_args()
+    tag = args.tag or args.weights.stem
 
     records = C.records_from_manifest(args.split)
     gts = C.gt_detections()
@@ -110,7 +118,7 @@ def main():
     if args.gt_as_pred:
         preds, missing = gts, 0
     else:
-        cache = ROOT / "data" / f"preds_{args.split}.json"
+        cache = ROOT / "data" / f"preds_{args.split}_{args.weights.stem}.json"
         if cache.exists() and cache.stat().st_mtime > args.weights.stat().st_mtime:
             preds, missing = json.loads(cache.read_text(encoding="utf-8")), 0
         else:
@@ -130,17 +138,19 @@ def main():
     if args.pick_threshold:
         if args.gt_as_pred:
             raise SystemExit("--pick-threshold cần model thật, không dùng với --gt-as-pred")
-        best, rows = pick_threshold(records, preds, gts)
-        C.write_csv(rows, DOCS / "val-threshold.csv")
+        best, floor, rows = pick_threshold(records, preds, gts)
+        C.write_csv(rows, DOCS / f"val-threshold-{tag}.csv")
+        (DOCS / f"val-summary-{tag}.json").write_text(json.dumps({**best, "recall_floor": floor}, indent=1), encoding="utf-8")
         (ROOT / "models").mkdir(exist_ok=True)
-        (ROOT / "models" / "conf.txt").write_text(f"{best['conf']}\n", encoding="utf-8")
-        print(f"ngưỡng chọn trên {args.split}: {best['conf']} · sai số đếm {best['count_error']:.1%} · recall nhỏ nhất {best['min_recall']:.3f}")
-        print(f"bảng quét: {DOCS / 'val-threshold.csv'} · ghi models/conf.txt")
+        (ROOT / "models" / f"conf-{tag}.txt").write_text(f"{best['conf']}\n", encoding="utf-8")
+        print(f"[{tag}] ngưỡng chọn trên {args.split}: {best['conf']} (mức recall {floor}) · sai số đếm {best['count_error']:.1%}"
+              f" · recall nhỏ nhất {best['min_recall']:.3f}")
+        print(f"bảng quét: docs/val-threshold-{tag}.csv · ngưỡng: models/conf-{tag}.txt")
         return
 
-    conf = 1.0 if args.gt_as_pred else C.read_conf()
+    conf = 1.0 if args.gt_as_pred else C.read_conf(args.conf_file)
     metrics, err = evaluate(records, preds, gts, conf)
-    lines = [f"split={args.split} · {len(records)} ảnh · {len({r['camera'] for r in records})} camera · conf={conf}"]
+    lines = [f"weights={args.weights.name} · split={args.split} · {len(records)} ảnh · {len({r['camera'] for r in records})} camera · conf={conf}"]
     lines += [f"{n}: recall={m['recall']:.3f} precision={m['precision']:.3f} (tp={m['tp']} fp={m['fp']} fn={m['fn']})"
               for n, m in metrics.items()]
     lines.append(f"Sai số đếm theo camera = {err:.3f}")
@@ -149,13 +159,13 @@ def main():
 
         res = YOLO(str(args.weights)).val(data=str(ROOT / "data" / "data.yaml"), split=args.split, workers=0, verbose=False)
         lines.append(f"mAP50 = {res.box.map50:.3f} · mAP50-95 = {res.box.map:.3f}")
-        n_err = save_errors(records, preds, gts, conf, DOCS / "errors" / args.split)
-        lines.append(f"ảnh lỗi: docs/errors/{args.split}/ ({n_err} ảnh)")
+        n_err = save_errors(records, preds, gts, conf, DOCS / "errors" / f"{args.split}-{tag}")
+        lines.append(f"ảnh lỗi: docs/errors/{args.split}-{tag}/ ({n_err} ảnh)")
     min_recall = min(m["recall"] for m in metrics.values())
     lines.append(f"Kết quả {args.split}: Recall (nhỏ nhất 3 lớp) = {min_recall:.3f}")
     print("\n".join(lines))
     if not args.gt_as_pred:
-        (DOCS / f"{args.split}-metrics.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (DOCS / f"{args.split}-metrics-{tag}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _width(path):

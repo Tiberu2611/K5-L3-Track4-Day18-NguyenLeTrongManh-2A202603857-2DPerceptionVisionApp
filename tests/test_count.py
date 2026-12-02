@@ -63,6 +63,45 @@ class CountTests(unittest.TestCase):
         m = E.image_metrics(recs, preds, gts, 0.5)["chim"]
         self.assertEqual((m["recall"], m["precision"]), (1.0, 0.5))
 
+    def test_events_keep_conf_and_images(self):
+        recs = [rec("a", "s1", 0), rec("b", "s1", 0.01)]
+        ev = C.count_events(recs, {"a": [det(1, 0.6)], "b": [det(1, 0.9)]}, 0.5)
+        self.assertEqual(ev[0]["conf"], 0.9)
+        self.assertEqual(ev[0]["images"], ["a.jpg", "b.jpg"])
+
+    def test_fake_coords_stable_and_in_box(self):
+        self.assertEqual(C.fake_coords("loc_0002"), C.fake_coords("loc_0002"))
+        self.assertNotEqual(C.fake_coords("loc_0002"), C.fake_coords("loc_0003"))
+        lat, lon = C.fake_coords("loc_0002")
+        self.assertTrue(15.5 <= lat <= 18.5 and 105.5 <= lon <= 107.5)
+
+    def test_sighting_log_dedup_keeps_status_and_review_band(self):
+        import tempfile
+        recs = [rec("a", "s1", 0), rec("b", "s2", 120)]
+        ev = C.count_events(recs, {"a": [det(2, 0.95)], "b": [det(2, 0.4)]}, 0.3)
+        rows = C.sighting_rows(ev, 0.3)
+        self.assertEqual([r["trang_thai"] for r in rows], ["tu_dong", "cho_xac_nhan"])
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "sightings.csv"
+            self.assertEqual(len(C.update_sightings(path, rows)), 2)
+            C.set_statuses(path, {rows[1]["id"]: "da_xac_nhan", rows[0]["id"]: "khong_hop_le"})
+            self.assertEqual(C.update_sightings(path, rows), set())  # chạy lại: không trùng
+            saved = {r["id"]: r["trang_thai"] for r in C.read_sightings(path)}
+            self.assertEqual(saved, {rows[0]["id"]: "tu_dong", rows[1]["id"]: "da_xac_nhan"})
+
+    def test_pick_threshold_falls_back_to_lower_recall_floor(self):
+        from unittest.mock import patch
+
+        def fake(records, preds, gts, t):  # recall giảm, sai số đếm giảm khi ngưỡng tăng
+            r = 0.84 - t / 2
+            return {n: {"recall": r, "precision": 0.5} for n in C.CLASSES}, 1 - t
+
+        with patch.object(E, "evaluate", fake):
+            best, floor, rows = E.pick_threshold([], {}, {})
+        self.assertEqual(floor, 0.80)  # không ngưỡng nào đạt 0.85
+        self.assertTrue(best["min_recall"] >= 0.80)
+        self.assertEqual(best["conf"], 0.05)  # ngưỡng cao nhất còn giữ recall >= 0.80
+
 
 if __name__ == "__main__":
     unittest.main()

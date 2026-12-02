@@ -7,6 +7,7 @@ Luật (docs/app-spec.md mục 6):
 - RAI = số lần ghi nhận / ngày hoạt động * 100.
 """
 import csv
+import hashlib
 import json
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -106,8 +107,9 @@ def read_conf(path=ROOT / "models" / "conf.txt", default=0.25):
 # ---------- đếm ----------
 
 def count_events(records, detections, conf):
-    """Trả về danh sách lần ghi nhận: {camera, cls, start, end, n}."""
-    seqs = defaultdict(lambda: {"start": None, "end": None, "n": defaultdict(int)})
+    """Trả về danh sách lần ghi nhận: {camera, cls, start, end, n, conf, images}."""
+    seqs = defaultdict(lambda: {"start": None, "end": None, "n": defaultdict(int),
+                                "conf": defaultdict(float), "images": defaultdict(list)})
     for r in records:
         s = seqs[(r["camera"], r["seq"])]
         s["start"] = min(s["start"] or r["time"], r["time"])
@@ -116,13 +118,16 @@ def count_events(records, detections, conf):
         for d in detections.get(r["image_id"], []):
             if d["conf"] >= conf:
                 per_cls[d["cls"]] += 1
+                s["conf"][d["cls"]] = max(s["conf"][d["cls"]], d["conf"])
         for c, n in per_cls.items():
             s["n"][c] = max(s["n"][c], n)
+            s["images"][c].append(str(r["path"]))
 
     by_cam_cls = defaultdict(list)
     for (cam, _), s in seqs.items():
         for c, n in s["n"].items():
-            by_cam_cls[(cam, c)].append({"camera": cam, "cls": c, "start": s["start"], "end": s["end"], "n": n})
+            by_cam_cls[(cam, c)].append({"camera": cam, "cls": c, "start": s["start"], "end": s["end"], "n": n,
+                                         "conf": s["conf"][c], "images": list(s["images"][c])})
 
     events = []
     for evs in by_cam_cls.values():
@@ -132,6 +137,8 @@ def count_events(records, detections, conf):
             if e["start"] - cur["end"] < MERGE_GAP:
                 cur["end"] = max(cur["end"], e["end"])
                 cur["n"] = max(cur["n"], e["n"])
+                cur["conf"] = max(cur["conf"], e["conf"])
+                cur["images"] = cur["images"] + e["images"]
             else:
                 events.append(cur)
                 cur = dict(e)
@@ -192,6 +199,84 @@ def count_error(app_rows, gt_rows):
             diff += abs(r[f"{name}_lan"] - gt[r["camera"]][f"{name}_lan"])
             total += gt[r["camera"]][f"{name}_lan"]
     return diff / total if total else 0.0
+
+
+# ---------- nhật ký ghi nhận + bản đồ mô phỏng ----------
+
+SIGHTING_FIELDS = ["id", "nhom", "camera", "lat", "lon", "bat_dau", "ket_thuc", "so_con_toi_thieu",
+                   "conf_max", "anh", "trang_thai", "dot"]
+STATUSES = ["cho_xac_nhan", "tu_dong", "da_xac_nhan", "sai"]
+REVIEW_BAND = 0.2
+
+
+def fake_coords(camera):
+    """Tọa độ MÔ PHỎNG, cố định theo mã camera. SWG không công bố vị trí thật (bảo vệ loài bị đe dọa)."""
+    h = hashlib.md5(camera.encode()).digest()
+    u, v = int.from_bytes(h[:4], "big") / 2**32, int.from_bytes(h[4:8], "big") / 2**32
+    return round(15.5 + 3.0 * u, 5), round(105.5 + 2.0 * v, 5)
+
+
+def sighting_rows(events, threshold, review_band=REVIEW_BAND):
+    """Mỗi lần ghi nhận -> một dòng nhật ký. Conf lớn nhất < ngưỡng + review_band thì cần người xác nhận."""
+    rows = []
+    for e in events:
+        name = CLASSES[e["cls"]]
+        lat, lon = fake_coords(e["camera"])
+        rows.append({
+            "id": f"{e['camera']}·{name}·{e['start']:%Y-%m-%dT%H:%M}",
+            "nhom": name, "camera": e["camera"], "lat": lat, "lon": lon,
+            "bat_dau": f"{e['start']:%Y-%m-%d %H:%M:%S}", "ket_thuc": f"{e['end']:%Y-%m-%d %H:%M:%S}",
+            "so_con_toi_thieu": e["n"], "conf_max": round(e["conf"], 3), "anh": ";".join(map(_rel, e["images"])),
+            "trang_thai": "cho_xac_nhan" if e["conf"] < threshold + review_band else "tu_dong",
+            "dot": f"{e['start']:%Y-%m}",
+        })
+    return rows
+
+
+def _rel(path):
+    """Đường dẫn ảnh tương đối với gốc repo nếu được, để nhật ký không gắn với một máy."""
+    try:
+        return Path(path).resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def read_sightings(path):
+    p = Path(path)
+    if not p.exists():
+        return []
+    with open(p, encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def write_sightings(path, rows):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(path).with_suffix(".tmp")
+    with open(tmp, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, SIGHTING_FIELDS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    tmp.replace(path)  # ghi file tạm rồi thay, để lỗi giữa chừng không làm hỏng nhật ký cũ
+
+
+def update_sightings(path, rows):
+    """Thêm lần ghi nhận mới; id đã có thì giữ nguyên dòng cũ (kể cả trạng thái người đã xác nhận).
+    Trả về tập id mới thêm (để 'ping' trên bản đồ)."""
+    old = read_sightings(path)
+    have = {r["id"] for r in old}
+    new = [r for r in rows if r["id"] not in have]
+    if new:
+        write_sightings(path, old + new)
+    return {r["id"] for r in new}
+
+
+def set_statuses(path, changes):
+    """changes: {id: trạng thái}. Chỉ nhận trạng thái hợp lệ."""
+    rows = read_sightings(path)
+    for r in rows:
+        if r["id"] in changes and changes[r["id"]] in STATUSES:
+            r["trang_thai"] = changes[r["id"]]
+    write_sightings(path, rows)
 
 
 def write_csv(rows, path):

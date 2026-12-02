@@ -91,14 +91,24 @@ def yolo_line(cls, bbox, w, h):
     return f"{cls} {clip((x + bw / 2) / w):.6f} {clip((y + bh / 2) / h):.6f} {clip(bw / w):.6f} {clip(bh / h):.6f}"
 
 
-def select(data, per_class, seed, empty_ratio=0.2):
+# nhãn mơ hồ (có thể là chim / khỉ / chồn) không được dùng làm ảnh âm
+AMBIGUOUS = {"unidentified_animal", "unidentified_mammal", "unidentified_small_mammal",
+             "unidentified_small_animal", "problem", "ignore", "blurred", "human"}
+
+
+def select(data, per_class, seed, empty_ratio=0.2, train_negatives=0):
     names = {c["id"]: c["name"] for c in data["categories"]}
     images = {i["id"]: i for i in data["images"] if not i.get("corrupt")}
     boxes = defaultdict(list)
-    nonempty = set()
+    nonempty, other_imgs, ambiguous_imgs = set(), set(), set()
     for a in data["annotations"]:
-        if names[a["category_id"]] != "empty":
+        n = names[a["category_id"]]
+        if n != "empty":
             nonempty.add(a["image_id"])
+        if n in AMBIGUOUS:
+            ambiguous_imgs.add(a["image_id"])
+        elif n != "empty" and class_of(n) is None:
+            other_imgs.add(a["image_id"])
         cls = class_of(names[a["category_id"]])
         if cls is not None and "bbox" in a and a["image_id"] in images:
             boxes[a["image_id"]].append((cls, a["bbox"], a))
@@ -150,6 +160,24 @@ def select(data, per_class, seed, empty_ratio=0.2):
                        if loc_split.get(images[ids[0]]["location"]) == split and not nonempty.intersection(ids))
         for seq in rng.sample(empty, min(len(empty), int(n_seq * empty_ratio))):
             out += [make_row(i, "empty", split) for i in sorted(frames[seq])]
+
+    # train: thêm ảnh âm (nhãn rỗng) ở camera thuộc train, một nửa ảnh trống, một nửa loài khác.
+    # RNG riêng để val/test giữ nguyên, so sánh với baseline mới công bằng.
+    if train_negatives:
+        neg_rng = random.Random(seed + 1)
+        has3 = {images[i]["seq_id"] for i in boxes}
+        pools = {"empty": [], "khac": []}
+        for s in sorted(frames):
+            ids = frames[s]
+            if loc_split.get(images[ids[0]]["location"]) != "train" or s in has3 or ambiguous_imgs.intersection(ids):
+                continue
+            if not nonempty.intersection(ids):
+                pools["empty"].append(sorted(ids))
+            elif other_imgs.intersection(ids):
+                pools["khac"].append(sorted(i for i in ids if i in other_imgs))
+        for name, pool in pools.items():
+            for ids in neg_rng.sample(pool, min(len(pool), train_negatives // 2)):
+                out.append(make_row(neg_rng.choice(ids), name, "train"))
     return out
 
 
@@ -196,11 +224,13 @@ def main():
     p.add_argument("--splits", nargs="+", default=list(SPLITS), choices=list(SPLITS),
                    help="chỉ tải các split này, ví dụ --splits test để chạy app trên máy")
     p.add_argument("--resize", type=int, default=1280, help="cạnh dài tối đa khi lưu ảnh, 0 = giữ nguyên (~0.6 MB/ảnh)")
+    p.add_argument("--train-negatives", type=int, default=0,
+                   help="thêm N ảnh âm vào train (N/2 ảnh trống + N/2 ảnh loài khác, nhãn rỗng)")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
 
     data = load_metadata(args.json)
-    rows = select(data, args.per_class, args.seed)
+    rows = select(data, args.per_class, args.seed, train_negatives=args.train_negatives)
     args.out.mkdir(parents=True, exist_ok=True)
     # ngày hoạt động của camera tính trên TOÀN BỘ ảnh gốc (kể cả loài khác, ảnh trống), làm mẫu số cho RAI
     span = {}
@@ -227,7 +257,8 @@ def main():
     for r in rows:
         stats[(r["split"], r["class"])] += 1
     for s in SPLITS:
-        print(f"{s:5} {sum(stats[(s, c)] for c in CLASSES + ['empty']):5} ảnh", {c: stats[(s, c)] for c in CLASSES + ["empty"]})
+        kinds = CLASSES + ["empty", "khac"]
+        print(f"{s:5} {sum(stats[(s, c)] for c in kinds):5} ảnh", {c: stats[(s, c)] for c in kinds})
     todo = [r for r in rows if r["split"] in args.splits]
     print(f"{len(rows)} ảnh tổng; tải {len(todo)} ảnh ({','.join(args.splits)}), lưu lượng tải ~{len(todo) * 0.6 / 1024:.1f} GB")
     if args.dry_run:
