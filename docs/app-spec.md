@@ -75,11 +75,11 @@ Cách chọn ngưỡng `t` trên val: lấy ngưỡng cho sai số đếm nhỏ 
 
 Đọc từ `data/swg_3class.json`, xem [src/download_data.py](../src/download_data.py).
 
-- 6.000 ảnh, mỗi sequence 1 ảnh, 2.000 ảnh cho mỗi nhóm. Train / val / test = 4.200 / 900 / 900 (70 / 15 / 15), chia theo `location` nên không camera nào nằm ở hai split.
+- Baseline chọn 6.000 sequence có động vật, 2.000 sequence mỗi nhóm. Train lấy một frame mỗi sequence (4.200 ảnh). Val và test giữ các frame của sequence được chọn và bổ sung sequence trống, lần lượt có 2.547 và 2.533 ảnh trong manifest. Mỗi camera nằm trong một split.
 - 89% ảnh từ Lào, 11% từ Việt Nam, chụp trong các năm 2017–2020.
 - Tỷ lệ ghi nhận ban đêm (18h–6h, theo nhãn gốc): Khỉ 1%, Chim 6%, Chồn 69%.
 
-**Cần sửa trước khi đo đếm:** script hiện chỉ lấy **1 frame mỗi sequence** để train. Để đo được luật đếm (gom sequence, gộp 30 phút, số con), tập **val và test phải giữ đủ mọi frame** của các camera trong split đó, gồm cả ảnh trống. Train vẫn lấy 1 frame mỗi sequence.
+Thí nghiệm `--train-negatives 1000` bổ sung 500 ảnh trống và 500 ảnh loài khác ở các camera train. Danh sách val và test được giữ để so sánh cùng mẫu.
 
 ## 10. Rủi ro
 
@@ -92,19 +92,6 @@ Cách chọn ngưỡng `t` trên val: lấy ngưỡng cho sai số đếm nhỏ 
 | "Ngày hoạt động" tính tạm | Không có ngày đặt và gỡ camera | Ghi rõ trong mục Hạn chế |
 | Dataset tải về gần như nguyên vẹn | Rubric yêu cầu "phần của mình" | Tự soát tay nhãn của tập test, ghi thời gian soát và số nhãn đã sửa trong data card |
 
-## 11. Kịch bản demo (30–40 giây)
+## 11. Demo
 
-1. **Vấn đề:** "300 ảnh từ 5 camera. Camera nào có Khỉ, bao nhiêu lần?"
-2. **Ca đúng:** app ra bảng RAI, số khớp với số đếm từ nhãn.
-3. **Ca khó:** một bầy khỉ 4 con, 3 frame. App đếm 1 lần ghi nhận, 4 con, chứ không đếm 12.
-4. **Ca sai:** một con chồn nhỏ ban đêm bị bỏ sót, làm số đếm của camera đó thiếu 1. Giải thích ngắn.
-
-## 12. Việc tiếp theo
-
-| # | Việc | Phụ thuộc |
-|---|---|---|
-| 1 | Sửa script: val và test giữ đủ frame và ảnh trống | không |
-| 2 | Viết app đếm theo mục 5 và 6, chạy bằng nhãn thật để có số đếm chuẩn | việc 1 |
-| 3 | Soát tay nhãn tập test | việc 1 |
-| 4 | Fine-tune YOLO26n, chọn `t` trên val | có máy hoặc Colab GPU |
-| 5 | Đo test một lần: recall theo lớp và sai số đếm. Phân tích 3 lỗi, quay demo | việc 2, 3, 4 |
+Chọn thư mục `examples/cameras` để chạy model trên chín ảnh. Mục App trong báo cáo đối chiếu kết quả từng camera với nhãn SWG, gồm cả ca gộp đúng ba frame và ca đếm thiếu số con trong bầy. [Demo và ảnh chụp giao diện](../REPORT.md#5-app).

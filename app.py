@@ -18,8 +18,8 @@ STATUS_LABELS = {"cho_xac_nhan": "Chờ xác nhận", "tu_dong": "Tự động",
 
 st.set_page_config(page_title="TrapCount", layout="wide")
 st.title("TrapCount · đếm động vật từ ảnh camera bẫy")
-st.caption("Một lần ghi nhận = một sequence; cùng camera, cùng nhóm cách nhau dưới 30 phút được gộp làm một. "
-           "RAI = số lần ghi nhận / 100 ngày camera hoạt động.")
+st.caption("Các lần ghi nhận cùng camera và cùng nhóm cách nhau dưới 30 phút được gộp làm một. "
+           "RAI là số lần ghi nhận trên 100 ngày camera hoạt động.")
 
 with st.sidebar:
     st.header("Dữ liệu")
@@ -30,7 +30,7 @@ with st.sidebar:
     else:
         folder = st.text_input("Đường dẫn thư mục (mỗi thư mục con là một camera)")
     st.header("Bộ phát hiện")
-    options = (["Model (models/final.pt)"] if WEIGHTS.exists() else []) + ["Nhãn thật (chưa có model)"]
+    options = (["Model (models/final.pt)"] if WEIGHTS.exists() else []) + ["Nhãn thật (kiểm tra luật đếm)"]
     detector = st.radio("Dùng", options,
                         help="Khi chưa có model, app đếm bằng nhãn thật để kiểm tra luật đếm và giao diện.")
     use_model = detector.startswith("Model")
@@ -40,11 +40,12 @@ with st.sidebar:
 
 
 @st.cache_data(show_spinner="Đang chạy model…")
-def predict(paths_key, _records):  # _ : streamlit không băm danh sách bản ghi
+def predict(files_key, weights_key, _records):
     return C.yolo_detections(_records, WEIGHTS)
 
 
 if run:
+    st.session_state.pop("result", None)
     if from_manifest:
         records, spans = C.records_from_manifest(split), C.camera_spans()
     else:
@@ -56,11 +57,15 @@ if run:
         st.warning("Không tìm thấy ảnh.")
         st.stop()
 
+    total = len(records)
     if use_model:
-        dets, missing = predict(tuple(str(r["path"]) for r in records), records)
-        if missing:
-            st.warning(f"{missing} ảnh chưa tải về nên bị bỏ qua. Chạy `python src/download_data.py --splits {split if from_manifest else 'test'}`.")
-            records = [r for r in records if Path(r["path"]).exists()]
+        records = [r for r in records if r["path"].is_file()]
+        if not records:
+            st.warning(f"Chưa có ảnh để chạy model. Tải ảnh bằng `python src/download_data.py --splits {split}`."
+                       if from_manifest else "Không tìm thấy ảnh trong thư mục.")
+            st.stop()
+        files_key = tuple((r["image_id"], C.file_stamp(r["path"])) for r in records)
+        dets, _ = predict(files_key, C.file_stamp(WEIGHTS), records)
         threshold, band = conf, C.REVIEW_BAND
     else:
         if not from_manifest:
@@ -75,6 +80,10 @@ if run:
     st.session_state.result = {
         "events": events, "summary": C.summarize(records, events, spans), "log_path": log_path,
         "new_ids": new_ids, "cameras": sorted({r["camera"] for r in records}),
+        "input": split if from_manifest else folder,
+        "processed": len(records), "total": total,
+        "method": f"model · conf {threshold:g}" if use_model else "nhãn thật",
+        "split": split if from_manifest else None,
     }
 
 res = st.session_state.get("result")
@@ -83,6 +92,10 @@ if not res:
     st.stop()
 
 events, summary, df = res["events"], res["summary"], pd.DataFrame(res["summary"])
+st.caption(f"Lượt đếm · {res['input']} · {res['method']} · {res['processed']}/{res['total']} ảnh.")
+if res["processed"] < res["total"]:
+    hint = f" Tải thêm bằng `python src/download_data.py --splits {res['split']}`." if res["split"] else ""
+    st.warning(f"Bảng đếm chỉ gồm các ảnh có trên máy.{hint}")
 
 tab_count, tab_map, tab_log = st.tabs(["Đếm", "Bản đồ (mô phỏng)", "Nhật ký ghi nhận"])
 
@@ -186,8 +199,9 @@ with tab_log:
             column_config={"trang_thai": st.column_config.SelectboxColumn("trang_thai", options=C.STATUSES, required=True),
                            "moi": st.column_config.CheckboxColumn("mới")},
         )
+        saved_status = shown.set_index("id")["trang_thai"]
         changes = {r["id"]: r["trang_thai"] for _, r in edited.iterrows()
-                   if r["trang_thai"] != shown.set_index("id").at[r["id"], "trang_thai"]}
+                   if r["trang_thai"] != saved_status.at[r["id"]]}
         b1, b2 = st.columns([1, 4])
         if b1.button(f"Lưu trạng thái ({len(changes)})", disabled=not changes):
             C.set_statuses(res["log_path"], changes)

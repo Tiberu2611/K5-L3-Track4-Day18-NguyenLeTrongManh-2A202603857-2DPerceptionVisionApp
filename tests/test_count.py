@@ -102,6 +102,39 @@ class CountTests(unittest.TestCase):
         self.assertTrue(best["min_recall"] >= 0.80)
         self.assertEqual(best["conf"], 0.05)  # ngưỡng cao nhất còn giữ recall >= 0.80
 
+    def test_prediction_cache_tracks_images_and_keeps_empty_detections(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            weights, cache = root / "model.pt", root / "preds.json"
+            weights.write_bytes(b"weights")
+            records = []
+            for name in ("a", "b"):
+                path = root / f"{name}.jpg"
+                path.write_bytes(b"image")
+                records.append({"image_id": name, "path": path})
+            with patch.object(C, "yolo_detections", side_effect=[
+                ({"a": []}, 0), ({"a": [], "b": []}, 0), ({"a": [det(1)], "b": []}, 0)
+            ]) as predict:
+                self.assertEqual(E.cached_predictions(records[:1], weights, cache), {"a": []})
+                self.assertEqual(E.cached_predictions(records[:1], weights, cache), {"a": []})
+                self.assertIn("b", E.cached_predictions(records, weights, cache))
+                weights.write_bytes(b"different weights")
+                self.assertEqual(E.cached_predictions(records, weights, cache)["a"], [det(1)])
+                self.assertEqual(predict.call_count, 3)
+
+    def test_test_split_cannot_select_threshold(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        with patch.object(sys, "argv", ["evaluate.py", "--split", "test", "--pick-threshold"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                E.main()
+        self.assertEqual(error.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

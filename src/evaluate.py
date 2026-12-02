@@ -10,8 +10,10 @@ models/conf-<tag>.txt, docs/<split>-metrics-<tag>.txt, docs/errors/<split>-<tag>
 Chỉ số: recall / precision cấp ảnh theo lớp, sai số đếm theo camera (so với đếm từ nhãn thật), mAP (Ultralytics).
 """
 import argparse
+import hashlib
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import count as C
 
@@ -42,7 +44,7 @@ def evaluate(records, preds, gts, conf):
     return image_metrics(records, preds, gts, conf), C.count_error(app_rows, gt_rows)
 
 
-def pick_threshold(records, preds, gts):
+def pick_threshold(records, preds, gts, floors=RECALL_FLOORS):
     """Ngưỡng có sai số đếm nhỏ nhất trong các ngưỡng giữ recall mọi lớp >= 0.85; không có thì >= 0.80;
     vẫn không có thì lấy ngưỡng có recall nhỏ nhất cao nhất. Trả về (dòng tốt nhất, mức recall đã dùng, bảng quét)."""
     rows = []
@@ -51,7 +53,7 @@ def pick_threshold(records, preds, gts):
         rows.append({"conf": t, "count_error": round(err, 4), "min_recall": round(min(v["recall"] for v in m.values()), 4),
                      **{f"{n}_recall": round(m[n]["recall"], 4) for n in C.CLASSES},
                      **{f"{n}_precision": round(m[n]["precision"], 4) for n in C.CLASSES}})
-    for floor in RECALL_FLOORS:
+    for floor in floors:
         ok = [r for r in rows if r["min_recall"] >= floor]
         if ok:
             return min(ok, key=lambda r: (r["count_error"], -r["conf"])), floor, rows
@@ -89,16 +91,43 @@ def save_errors(records, preds, gts, conf, out_dir, limit=12):
     return n
 
 
+def cached_predictions(records, weights, cache):
+    inputs = [(r["image_id"], C.file_stamp(r["path"])) for r in records]
+    signature = hashlib.sha256(json.dumps([C.file_stamp(weights), inputs]).encode()).hexdigest()
+    if cache.is_file():
+        with cache.open(encoding="utf-8") as f:
+            saved = json.load(f)
+        if saved.get("signature") == signature:
+            return saved["predictions"]
+    preds, missing = C.yolo_detections(records, weights)
+    if missing or set(preds) != {r["image_id"] for r in records}:
+        raise SystemExit("Một số ảnh chưa có dự đoán. Kiểm tra ảnh rồi chạy lại phép đo.")
+    f = NamedTemporaryFile("w", encoding="utf-8", dir=cache.parent, delete=False)
+    tmp = Path(f.name)
+    try:
+        with f:
+            json.dump({"signature": signature, "predictions": preds}, f)
+        tmp.replace(cache)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return preds
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", choices=["val", "test"], required=True)
     ap.add_argument("--pick-threshold", action="store_true")
+    ap.add_argument("--baseline-rule", action="store_true", help="tái lập lần 1: chỉ xét mức recall 0.85")
     ap.add_argument("--gt-as-pred", action="store_true", help="dùng nhãn thật làm dự đoán để tự kiểm code")
     ap.add_argument("--review", action="store_true", help="vẽ nhãn thật lên ảnh vào data/review/<split>/")
     ap.add_argument("--weights", default=ROOT / "models" / "final.pt", type=Path)
     ap.add_argument("--tag", help="tên dùng cho file kết quả, mặc định = tên file weights")
     ap.add_argument("--conf-file", default=ROOT / "models" / "conf.txt", type=Path, help="ngưỡng dùng khi đo")
     args = ap.parse_args()
+    if args.pick_threshold and (args.split != "val" or args.gt_as_pred or args.review):
+        ap.error("--pick-threshold chỉ dùng với --split val và dự đoán của model.")
+    if args.baseline_rule and not args.pick_threshold:
+        ap.error("--baseline-rule cần --pick-threshold.")
     tag = args.tag or args.weights.stem
 
     records = C.records_from_manifest(args.split)
@@ -116,14 +145,16 @@ def main():
         return
 
     if args.gt_as_pred:
-        preds, missing = gts, 0
+        preds = gts
     else:
+        available = [r for r in records if r["path"].is_file()]
+        if not available:
+            raise SystemExit(f"Chưa có ảnh {args.split}. Chạy python src/download_data.py --splits {args.split}.")
+        if len(available) < len(records):
+            print(f"CẢNH BÁO: {len(records) - len(available)} ảnh chưa tải, bị bỏ khỏi phép đo")
+        records = available
         cache = ROOT / "data" / f"preds_{args.split}_{args.weights.stem}.json"
-        if cache.exists() and cache.stat().st_mtime > args.weights.stat().st_mtime:
-            preds, missing = json.loads(cache.read_text(encoding="utf-8")), 0
-        else:
-            preds, missing = C.yolo_detections(records, args.weights)
-            cache.write_text(json.dumps(preds), encoding="utf-8")
+        preds = cached_predictions(records, args.weights, cache)
         # tỷ lệ box YOLO (theo ảnh đã thu nhỏ) về kích thước gốc của nhãn
         for r in records:
             s = r["orig_w"] and Path(r["path"]).exists() and r["orig_w"] / _width(r["path"])
@@ -131,14 +162,9 @@ def main():
                 if s and not d.get("scaled"):
                     d["xyxy"] = [v * s for v in d["xyxy"]]
                     d["scaled"] = True
-        if missing:
-            print(f"CẢNH BÁO: {missing} ảnh chưa tải, bị bỏ khỏi phép đo")
-            records = [r for r in records if Path(r["path"]).exists()]
 
     if args.pick_threshold:
-        if args.gt_as_pred:
-            raise SystemExit("--pick-threshold cần model thật, không dùng với --gt-as-pred")
-        best, floor, rows = pick_threshold(records, preds, gts)
+        best, floor, rows = pick_threshold(records, preds, gts, (0.85,) if args.baseline_rule else RECALL_FLOORS)
         C.write_csv(rows, DOCS / f"val-threshold-{tag}.csv")
         (DOCS / f"val-summary-{tag}.json").write_text(json.dumps({**best, "recall_floor": floor}, indent=1), encoding="utf-8")
         (ROOT / "models").mkdir(exist_ok=True)

@@ -28,6 +28,11 @@ def parse_time(s):
     return datetime.fromisoformat(s).replace(tzinfo=None)
 
 
+def file_stamp(path):
+    stat = path.stat()
+    return str(path.resolve()), stat.st_size, stat.st_mtime_ns
+
+
 # ---------- bản ghi ảnh ----------
 
 def records_from_manifest(split, data_dir=ROOT / "data"):
@@ -51,7 +56,8 @@ def records_from_folder(folder):
         if p.suffix.lower() not in IMG_EXT:
             continue
         try:
-            raw = Image.open(p).getexif().get(306)  # DateTime
+            with Image.open(p) as im:
+                raw = im.getexif().get(306)  # DateTime
             t = datetime.strptime(raw, "%Y:%m:%d %H:%M:%S") if raw else None
         except (OSError, ValueError):
             t = None

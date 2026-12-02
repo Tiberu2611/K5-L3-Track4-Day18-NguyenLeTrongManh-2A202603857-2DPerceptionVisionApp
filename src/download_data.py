@@ -11,6 +11,7 @@ train: 1 frame / sequence. val, test: mọi frame của sequence + thêm sequenc
 """
 import argparse
 import csv
+import io
 import json
 import random
 import urllib.request
@@ -21,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_URL = "https://storage.googleapis.com/public-datasets-lila/swg-camera-traps/"
+IMAGE_SOURCES = {"gcp": BASE_URL, "azure": "https://lilawildlife.blob.core.windows.net/lila-wildlife/swg-camera-traps/"}
 CLASSES = ["chim", "khi", "chon"]
 
 BIRDS = {
@@ -181,7 +183,7 @@ def select(data, per_class, seed, empty_ratio=0.2, train_negatives=0):
     return out
 
 
-def download(row, out, resize=0):
+def download(row, out, resize=0, base_url=BASE_URL):
     stem = row["file_name"].replace("/", "__").rsplit(".", 1)[0]
     img = out / "images" / row["split"] / f"{stem}.jpg"
     lbl = out / "labels" / row["split"] / f"{stem}.txt"
@@ -190,16 +192,17 @@ def download(row, out, resize=0):
         return "skip"
     tmp = img.with_suffix(".part")
     try:
-        urllib.request.urlretrieve(BASE_URL + row["file_name"], tmp)
+        with urllib.request.urlopen(base_url + row["file_name"], timeout=30) as response:
+            content = response.read()
         if resize:
             from PIL import Image
 
-            with Image.open(tmp) as im:  # nhãn YOLO đã chuẩn hoá nên thu nhỏ ảnh không đổi nhãn
+            with Image.open(io.BytesIO(content)) as im:  # nhãn YOLO đã chuẩn hoá nên thu nhỏ ảnh không đổi nhãn
                 im.thumbnail((resize, resize))
-                im.save(img, "JPEG", quality=90)
-            tmp.unlink()
+                im.save(tmp, "JPEG", quality=90)
         else:
-            tmp.replace(img)
+            tmp.write_bytes(content)
+        tmp.replace(img)
         return "ok"
     except Exception as e:  # lỗi mạng một ảnh không dừng cả lượt tải; chạy lại sẽ tải tiếp
         tmp.unlink(missing_ok=True)
@@ -213,6 +216,21 @@ def load_metadata(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def write_yolo_splits(rows, out):
+    # Các ảnh âm của thí nghiệm cũ có thể vẫn còn trên đĩa khi chạy lại baseline.
+    lists = {s: [] for s in SPLITS}
+    for r in rows:
+        stem = r["file_name"].replace("/", "__").rsplit(".", 1)[0]
+        image = f"images/{r['split']}/{stem}.jpg"
+        if (out / image).is_file():
+            lists[r["split"]].append(f"./{image}\n")
+    for split, lines in lists.items():
+        (out / f"{split}.txt").write_text("".join(lines), encoding="utf-8")
+    (out / "data.yaml").write_text(
+        f"path: {out.resolve().as_posix()}\ntrain: train.txt\nval: val.txt\ntest: test.txt\n"
+        f"names: {dict(enumerate(CLASSES))}\n", encoding="utf-8")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--json", default=ROOT / "swg_camera_traps.bounding_boxes.with_species.zip", type=Path,
@@ -224,6 +242,7 @@ def main():
     p.add_argument("--splits", nargs="+", default=list(SPLITS), choices=list(SPLITS),
                    help="chỉ tải các split này, ví dụ --splits test để chạy app trên máy")
     p.add_argument("--resize", type=int, default=1280, help="cạnh dài tối đa khi lưu ảnh, 0 = giữ nguyên (~0.6 MB/ảnh)")
+    p.add_argument("--image-source", choices=IMAGE_SOURCES, default="gcp", help="máy chủ ảnh SWG")
     p.add_argument("--train-negatives", type=int, default=0,
                    help="thêm N ảnh âm vào train (N/2 ảnh trống + N/2 ảnh loài khác, nhãn rỗng)")
     p.add_argument("--dry-run", action="store_true")
@@ -267,17 +286,15 @@ def main():
     for s in ("train", "val", "test"):
         (args.out / "images" / s).mkdir(parents=True, exist_ok=True)
         (args.out / "labels" / s).mkdir(parents=True, exist_ok=True)
-    (args.out / "data.yaml").write_text(
-        f"path: {args.out.resolve().as_posix()}\ntrain: images/train\nval: images/val\ntest: images/test\n"
-        f"names: {dict(enumerate(CLASSES))}\n", encoding="utf-8")
 
     fails = []
     with ThreadPoolExecutor(args.workers) as ex:
-        for i, res in enumerate(ex.map(lambda r: download(r, args.out, args.resize), todo), 1):
+        for i, res in enumerate(ex.map(lambda r: download(r, args.out, args.resize, IMAGE_SOURCES[args.image_source]), todo), 1):
             if res.startswith("fail"):
                 fails.append(res)
             if i % 200 == 0:
                 print(f"{i}/{len(todo)}", flush=True)
+    write_yolo_splits(rows, args.out)
     print(f"xong, lỗi {len(fails)}")
     if fails:
         (args.out / "failed.txt").write_text("\n".join(fails), encoding="utf-8")

@@ -20,9 +20,11 @@ Phần tự làm:
 - Gom 120 nhãn loài gốc thành 3 nhóm theo sinh học (danh sách đầy đủ trong `src/download_data.py`). Chim gồm 48 nhãn chim. Khỉ gồm mọi loài macaque cùng voọc và vượn. Chồn gồm họ chồn (Mustelidae), họ cầy (Viverridae) và cầy lỏn. Nhãn trùng do lỗi chính tả (`chinese_serow` / `chinese serow`) không thuộc 3 nhóm nên không ảnh hưởng.
 - Chọn mẫu: train lấy 1 frame ngẫu nhiên mỗi sequence, tối đa 2.000 sequence mỗi nhóm. Val và test giữ đủ mọi frame của sequence đã chọn và có thêm khoảng 20% sequence ảnh trống, để đo được luật đếm và báo nhầm.
 - Chia split và chuyển nhãn sang định dạng YOLO.
-- TODO: soát tay nhãn của tập test bằng `python src/evaluate.py --split test --review` (lệnh này vẽ nhãn lên ảnh vào `data/review/test/`). Ghi thời gian soát và số nhãn đã sửa vào đây.
+- Nhãn test dùng cho lần đo đầu lấy từ SWG. Chưa có biên bản soát tay toàn bộ tập test. Lệnh `python src/evaluate.py --split test --review` vẽ box gốc vào `data/review/test/` và báo số ảnh đã xuất so với manifest.
 
-Số lượng (`data/manifest.csv`, `data/swg_3class.json`):
+Trong lượt chuẩn bị soát nhãn, 2.529/2.533 ảnh test mở được. Ba ảnh `private/lao/loc_0131/2018/11/image_00000–00002.jpg` trả về HTTP 404 trên bản sao Azure. Ảnh `public/lao/loc_0008/2017/11/image_00734.jpg` tải được nhưng JPEG bị cắt. Kiểm tra hình học trên 2.188 box test tìm thấy hai box vượt biên trái hơn một pixel (khoảng 2 pixel ở kích thước gốc). Khi đối chiếu hai ảnh có vẽ khung bằng trợ lý AI, cá thể ở `loc_0898/2018/05/image_00165.jpg` hiện rõ sát mép trái, còn cá thể ở `loc_0254/2019/05/image_00002.jpg` chỉ hiện một phần ở mép ảnh hồng ngoại. Hai trường hợp này được ghi để người soát kiểm lại. Số đo baseline dùng nhãn gốc.
+
+Số lượng cho lần train baseline (bản dữ liệu thí nghiệm bổ sung 1.000 ảnh âm ở train, xem mục 6):
 
 | Split | Ảnh | Chim | Khỉ | Chồn | Trống |
 |---|---:|---:|---:|---:|---:|
@@ -57,7 +59,7 @@ Kết quả test: Recall = 0.855 (lớp thấp nhất là Chim; Khỉ 0.941, Ch�
 
 Kết quả test: mAP50 = 0.732, mAP50-95 = 0.491
 
-Tập test có 2.529 ảnh từ 206 camera không xuất hiện ở train hay val. Mỗi sequence có đủ mọi frame, kèm 369 ảnh trống. Test chỉ chạy một lần, sau khi đã chốt model và ngưỡng trên val. Log ở [docs/test-metrics-lan1.txt](docs/test-metrics-lan1.txt).
+Manifest test có 2.533 ảnh, gồm 369 ảnh thuộc sequence trống. Lần đo baseline dùng 2.529 ảnh tải được từ 206 camera tách riêng. Bốn ảnh thiếu bị loại khỏi phép đo. Nếu tải đủ ảnh khi chạy lại, mẫu số và metric có thể thay đổi. Model và ngưỡng được chốt trên val trước lượt đo này. [Log test lần 1](docs/test-metrics-lan1.txt).
 
 Ngưỡng được chọn trên val ([docs/val-threshold-lan1.csv](docs/val-threshold-lan1.csv)). Quy tắc đặt trước là lấy ngưỡng có sai số đếm nhỏ nhất trong các ngưỡng giữ recall mọi lớp ≥ 0.85. Trên val không ngưỡng nào đạt: recall Chim cao nhất là 0.844, ở conf 0.05. Script vì vậy dùng quy tắc dự phòng, chọn ngưỡng có recall nhỏ nhất cao nhất, tức conf = 0.05 (`models/conf.txt`).
 
@@ -71,17 +73,17 @@ Recall và precision tính ở cấp ảnh: ảnh được tính là có lớp X
 
 So với mục tiêu ở mục 1:
 - Recall ≥ 0.85 ở cả 3 lớp: đạt trên test (0.855 / 0.941 / 0.914).
-- Sai số đếm theo camera ≤ 15%: không đạt, sai số là 58%. Ở conf 0.05 model sinh nhiều box conf thấp trên nền, và mỗi box sai tạo thêm một lần ghi nhận. Bảng quét trên val cho thấy sai số đếm nhỏ nhất là khoảng 29% ở conf 0.5, nhưng khi đó recall Chim chỉ còn 0.64. Với model hiện tại, không có ngưỡng nào vừa giữ recall cao vừa đếm đúng.
+- Sai số đếm theo camera là 58,1%, vượt mục tiêu 15%. Ở conf 0.05, một box báo nhầm có thể tạo thêm một lần ghi nhận nếu nhóm đó chưa xuất hiện trong cùng camera và khoảng gộp. Bảng quét trên val cho thấy sai số đếm nhỏ nhất là khoảng 29% ở conf 0.5, nhưng khi đó recall Chim chỉ còn 0.64.
 
 Nguyên nhân chính nằm trong confusion matrix (`docs/train/`): 29% đến 38% số box dự đoán của mỗi lớp rơi vào nền, trong khi nhầm lẫn giữa các lớp chỉ từ 1% đến 7%. Model ít khi nhầm Chim với Khỉ, nhưng hay "thấy" động vật ở chỗ không có gì. Lý do là tập train không có ảnh trống hay ảnh loài khác nào, nên model chưa từng học trường hợp trong ảnh không có Chim, Khỉ hay Chồn.
 
 Phân tích lỗi thật (khung xanh lá là nhãn thật, khung đỏ là dự đoán):
 
-1. Box rác ở conf thấp trên một ảnh đúng. Con gà lôi được bắt đúng với conf 0.90, nhưng model còn đặt vài box conf thấp trên lá và ở mép ảnh. Ở conf 0.05, mỗi box như vậy được tính là một lần ghi nhận, và đây là nguồn chính của sai số đếm.
+1. Con gà lôi được bắt đúng với conf 0.90, nhưng model còn đặt vài box conf thấp trên lá và ở mép ảnh. Box thừa cùng lớp có thể làm tăng số con tối đa trong frame. Box thuộc lớp khác có thể tạo một lần ghi nhận sai cho lớp đó.
    ![](docs/errors/test-lan1/bao_nham_public__lao__loc_0754__2018__11__image_00039.jpg)
 2. Bỏ sót con chim nhỏ và báo nhầm trên cành cây. Con chim tối màu, nhỏ, nằm giữa các cành. Model không thấy nó, nhưng lại đặt box "khi" (0.56) trên một đoạn cành và vài box trên thân cây ở mép trái.
    ![](docs/errors/test-lan1/bao_nham_public__lao__loc_0021__2018__02__image_00066.jpg)
-3. Ảnh phơi sáng quá trắng, hai con vật chồng lên nhau. Model bắt được khỉ (0.83) nhưng bỏ sót con chim nằm chồng một phần lên khỉ. Ảnh hồng ngoại bị cháy sáng làm mất chi tiết, và hai box chồng nhau dễ bị NMS gộp làm một.
+3. Ảnh phơi sáng quá trắng, hai con vật chồng lên nhau. Model bắt được khỉ (0.83) nhưng bỏ sót con chim nằm chồng một phần lên khỉ. Vùng cháy sáng làm mất chi tiết cần để phân biệt hai con vật.
    ![](docs/errors/test-lan1/bo_sot_public__lao__loc_0131__2019__02__image_00916.jpg)
 4. Con vật ngụy trang trong bóng râm. Con chim nằm trong vùng tối, cùng màu với lá mục. Box duy nhất model đưa ra lại nằm trên một khúc gỗ ở chỗ khác.
    ![](docs/errors/test-lan1/bo_sot_public__lao__loc_0310__2020__07__image_00165.jpg)
@@ -90,7 +92,7 @@ Phân tích lỗi thật (khung xanh lá là nhãn thật, khung đỏ là dự 
 
 Giới hạn của phép đo:
 - Recall và precision tính ở cấp ảnh, chưa xét IoU của từng box.
-- Test có ảnh chứa loài khác không có nhãn (lợn rừng, mang). Một số "báo nhầm" có thể là con vật thật thuộc loài ngoài 3 nhóm, nên precision có thể đang bị đánh giá thấp hơn thực tế.
+- Với mục tiêu ba nhóm, nếu model gán Khỉ hoặc Chồn cho một loài ngoài ba nhóm thì đó vẫn là báo nhầm. Rà nhãn giúp phân biệt lỗi này với trường hợp ảnh thật sự có loài mục tiêu nhưng thiếu nhãn.
 - Chưa tách được kết quả theo ngày và đêm, hay theo loài gốc, vì file dự đoán chi tiết chỉ nằm trên Colab.
 - Nhãn test chưa được soát tay (mục 2).
 
@@ -106,7 +108,15 @@ Tab Bản đồ và tab Nhật ký dùng chung file `data/sightings.csv`, trong 
 
 Luật đếm (`src/count.py`) là phần app làm thêm ngoài việc vẽ box. Mỗi lần ghi nhận là một sequence có nhóm X. Số con là số box nhiều nhất trong một frame, không cộng dồn qua 3 frame. Các lần ghi nhận cùng camera, cùng nhóm cách nhau dưới 30 phút được gộp làm một. RAI tính trên số ngày camera hoạt động, lấy từ toàn bộ metadata gốc. Khi chưa có model, app đếm bằng nhãn thật để kiểm tra luật và giao diện.
 
-Demo: TODO `docs/demo.gif` (ca đúng, ca bầy khỉ nhiều con, ca bỏ sót chồn ban đêm).
+Demo: [Bảng đếm trên 9 ảnh val](docs/demo/dem.png) · [Nhật ký và ảnh để đối chiếu](docs/demo/nhat-ky.png).
+
+Để chạy lại demo, chọn **Thư mục ảnh mới**, nhập `examples/cameras`, dùng model baseline tại conf 0.05 và bấm **Đếm**. Chín ảnh mẫu lấy từ ba sequence val của SWG (nguồn và giấy phép ở mục 2). Ảnh được thu nhỏ về cạnh dài tối đa 1.280 pixel và ghi giờ chụp từ manifest vào EXIF để việc sao chép thư mục giữa các máy vẫn giữ đúng sequence.
+
+| Camera | Nhãn SWG trên ba frame | Kết quả app trong demo |
+|---|---|---|
+| `loc_0013` | Một Chồn trong từng frame lúc 01:32 | Gộp đúng thành một lần Chồn. Conf cao nhất 0.199 nên lần này chờ xác nhận. |
+| `loc_0166` | Một lần Khỉ, nhiều nhất 4 con trong một frame | Đúng một lần Khỉ nhưng chỉ thấy tối đa 1 con. App còn báo thêm một lần Chim. |
+| `loc_0193` | Một lần Chim | App ghi thành Khỉ với conf 0.897. Dù tổng số lần Chim của cả ba camera trùng với nhãn, vị trí ghi nhận bị sai. |
 
 ## 6. Thử nghiệm thêm (tuỳ chọn)
 
@@ -114,21 +124,21 @@ Thí nghiệm: thêm ảnh âm vào train để giảm báo nhầm trên nền, 
 
 Val và test giữ giống hệt lần baseline. Script kiểm tra cho thấy manifest val và test trùng khớp từng dòng, và không camera nào nằm ở hai split. Train giữ nguyên 4.200 ảnh cũ và thêm 1.000 ảnh âm có nhãn rỗng, lấy từ các camera thuộc train: 500 ảnh trống và 500 ảnh loài khác (lợn rừng, mang, sóc…). Ảnh mang nhãn mơ hồ như `unidentified_animal` hay `unidentified_mammal` bị loại, vì con vật trong đó có thể thuộc Chim, Khỉ hoặc Chồn.
 
-Mỗi cấu hình chỉ đổi một thứ so với cấu hình trước:
-
-| Cấu hình | Thay đổi | Ngưỡng chọn trên val | Sai số đếm (val) | Recall nhỏ nhất (val) | Precision Chim / Khỉ / Chồn (val) |
+| Cấu hình | Train | Ngưỡng chọn trên val | Sai số đếm (val) | Recall nhỏ nhất (val) | Precision Chim / Khỉ / Chồn (val) |
 |---|---|---:|---:|---:|---|
-| `baseline` | 4.200 ảnh, 50 epoch | TODO | TODO | TODO | TODO |
-| `neg50` | + 1.000 ảnh âm | TODO | TODO | TODO | TODO |
-| `neg100` | + 1.000 ảnh âm, 100 epoch | TODO | TODO | TODO | TODO |
+| `baseline` | 4.200 ảnh, 50 epoch | 0.10 | 54.10% | 0.8179 | 0.6319 / 0.6882 / 0.6841 |
+| `neg30` | + 1.000 ảnh âm, 30 epoch | Chờ log val | — | — | — |
 
-Cả ba cấu hình dùng cùng một quy tắc chọn ngưỡng: sai số đếm nhỏ nhất trong các ngưỡng giữ recall mọi lớp ≥ 0.85, nếu không có thì ≥ 0.80. Quy tắc này thay cho quy tắc ở lần 1, vốn lùi về conf 0.05 khi không ngưỡng nào đạt 0.85. Việc đổi quy tắc dựa trên bảng val của lần 1 (sai số đếm 67% ở conf 0.05), không dựa trên kết quả test. Bảng đầy đủ: `docs/experiment-val.csv`, `docs/val-threshold-<cấu hình>.csv`.
+`neg30` thay đổi cả dữ liệu train và số epoch. Chênh lệch trên val sẽ phản ánh tác động kết hợp của hai thay đổi. Muốn tách riêng tác động của ảnh âm, cần thêm một lượt baseline 30 epoch với cùng cấu hình train.
 
-Cấu hình tốt nhất trên val trở thành `models/final.pt`. Test được đo lần thứ hai với cấu hình này: TODO (`docs/test-metrics-lan2.txt`).
+Thí nghiệm dùng cùng quy tắc chọn ngưỡng cho cả hai cấu hình. Trước hết chọn sai số đếm nhỏ nhất trong các ngưỡng giữ recall mọi lớp ≥ 0.85. Nếu không có ngưỡng đạt, hạ sàn xuống 0.80. Bảng val lần 1 cho thấy conf 0.05 cho sai số đếm 67,06%. Sau khi có đủ hai cấu hình, notebook sẽ ghi bảng so sánh vào `docs/experiment-val.csv`.
+
+Dòng baseline ở trên được tính bằng cách áp dụng quy tắc mới cho [bảng quét val đã lưu](docs/val-threshold-lan1.csv). Model và ngưỡng dùng cho kết quả test mục 4 vẫn là baseline ở conf 0.05. Việc chọn cấu hình cuối của thí nghiệm và báo cáo test lần hai cần log val của `neg30`.
 
 ## 7. Hạn chế và bước tiếp
 
 - Ngày hoạt động chỉ là ước lượng. Dữ liệu không có ngày đặt và ngày gỡ camera, nên tạm lấy ảnh đầu và ảnh cuối của camera. Camera hỏng giữa chừng sẽ làm RAI thấp hơn thực tế.
+- Các split chỉ giữ những sequence đã tuyển chọn. RAI trong demo và trên các split minh họa phép tính. Để ước tính RAI ngoài thực địa cần toàn bộ lần ghi nhận và thời gian camera thực sự hoạt động trong cùng đợt khảo sát.
 - Lớp Chồn gộp nhiều họ có dáng khác nhau (chồn bạc má, cầy lỏn, chồn họng vàng, cầy vòi), nên model có thể lẫn trong lớp hoặc bỏ sót loài ít ảnh.
 - Loài khác không có nhãn (lợn rừng, mang…) bị coi là nền khi train. Ngoài thực tế, model có thể báo nhầm chúng thành Chồn.
 - 89% ảnh đến từ Lào, nên kết quả trên camera ở Việt Nam có thể kém hơn.
@@ -148,17 +158,18 @@ python -m pip install -r requirements.txt
 python src/download_data.py --dry-run          # chỉ ghi manifest, JSON con và cameras.csv
 python src/download_data.py                    # tải cả 3 split (~5,4 GB lưu lượng)
 python src/download_data.py --splits test      # chỉ tải test, đủ để chạy app và đo
+# Có thể thêm --image-source azure để tải từ bản sao SWG khi kết nối GCP chậm.
 
 # 2. Train: chạy notebooks/train_colab.ipynb trên Colab GPU, rồi chép models/ và docs/ về repo
 
-# 3. Chọn ngưỡng trên val, rồi đo test một lần
-python src/evaluate.py --split val --pick-threshold --weights models/final.pt
-python src/evaluate.py --split test --weights models/final.pt --tag lan2
+# 3. Tái lập quy tắc baseline ở mục 4 khi đã có ảnh val và test
+python src/evaluate.py --split val --pick-threshold --baseline-rule --weights models/baseline.pt --tag replay
+python src/evaluate.py --split test --weights models/baseline.pt --conf-file models/conf-replay.txt --tag replay
 
 # Thí nghiệm mục 6: notebooks/experiment_negatives.ipynb (dữ liệu: --train-negatives 1000)
 
 # 4. App
-streamlit run app.py
+python -m streamlit run app.py
 
 # Kiểm tra code (không cần model, không cần ảnh)
 python -m unittest discover -s tests

@@ -1,4 +1,19 @@
-# Lab N18 · App thị giác của riêng bạn
+# TrapCount · Đếm động vật từ ảnh camera bẫy
+
+TrapCount gom các ảnh chụp liên tiếp thành lần ghi nhận Chim, Khỉ và Chồn theo camera. App chạy trên CPU, hiển thị ảnh để đối chiếu và xuất bảng đếm cùng nhật ký CSV.
+
+### Chạy thử với 9 ảnh có sẵn
+
+Từ gốc repo, chạy:
+
+```sh
+python -m pip install -r requirements.txt
+python -m streamlit run app.py
+```
+
+Chọn **Thư mục ảnh mới**, nhập `examples/cameras`, giữ **Model** và bấm **Đếm**. Bộ mẫu có ba camera, mỗi camera chụp ba ảnh liên tiếp. Tab **Nhật ký ghi nhận** hiển thị ảnh và cho phép sửa trạng thái của từng lần ghi nhận. [Xem demo và đối chiếu với nhãn](REPORT.md#5-app).
+
+## Lab N18 · App thị giác của riêng bạn
 
 **K5 · L3 · Track 4 · Day 18.** Làm cá nhân hoặc theo nhóm. Thời lượng trên lớp là 2 giờ.
 

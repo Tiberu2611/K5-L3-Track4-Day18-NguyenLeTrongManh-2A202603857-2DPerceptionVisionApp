@@ -13,5 +13,8 @@ data/review/
 data/labels/*.cache
 data/labels/
 data/data.yaml
+data/train.txt
+data/val.txt
+data/test.txt
 data/failed.txt
 data/sightings*.csv
