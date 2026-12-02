@@ -29,7 +29,7 @@ Dự đoán trên val đã lưu sẵn ở `data/preds_val.json` trên Colab, nê
 
 | # | Cách | Vì sao giúp | Sửa ở đâu |
 |---|---|---|---|
-| 2.1 | Thêm ảnh âm vào train: 500 ảnh trống và 500 ảnh loài khác (lợn rừng, mang, sóc…) với file nhãn rỗng | Sửa đúng nguyên nhân gốc: model học được trường hợp ảnh không có Chim, Khỉ hay Chồn. Đây là thay đổi dự kiến có tác động lớn nhất | Đã làm: `python src/download_data.py --train-negatives 1000`, notebook `notebooks/experiment_negatives.ipynb` |
+| 2.1 | Thêm ảnh âm vào train: 500 ảnh trống và 500 ảnh loài khác (lợn rừng, mang, sóc…) với file nhãn rỗng | Sửa đúng nguyên nhân gốc: model học được trường hợp ảnh không có Chim, Khỉ hay Chồn. Đây là thay đổi dự kiến có tác động lớn nhất | `python src/download_data.py --train-negatives 1000` (đã có trong script, chưa chạy) |
 | 2.2 | Train lâu hơn: 100 epoch, `patience=20` | mAP val vẫn tăng ở epoch 50 (từ 0.685 lên 0.702 trong 10 epoch cuối) | Cell train trong notebook |
 | 2.3 | Tăng imgsz lên 960 | Box trung vị chỉ bằng 1,8% khung hình, và con vật nhỏ ban đêm là chỗ hay bị bỏ sót | Cell train: `imgsz=960`, `batch=16`. App cũng phải chạy ở 960, chậm hơn khoảng 2 lần trên CPU |
 | 2.4 | Giới hạn số sequence mỗi camera khi chọn mẫu train | Vài camera có rất nhiều ảnh có thể áp đảo phần còn lại | Bước chọn mẫu trong `download_data.py` |

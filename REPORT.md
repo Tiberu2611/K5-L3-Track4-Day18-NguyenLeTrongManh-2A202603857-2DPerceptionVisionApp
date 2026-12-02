@@ -27,7 +27,7 @@ Bốn ảnh còn lại trong manifest không mở được. Bản sao Azure tr�
 
 Trong 2.188 box của tập test, hai box lấn ra ngoài mép trái khoảng 2 pixel ở kích thước gốc. Trợ lý AI đã xem lại hai ảnh này. Ở `loc_0898/2018/05/image_00165.jpg`, con vật hiện rõ sát mép trái. Ở `loc_0254/2019/05/image_00002.jpg`, ảnh hồng ngoại chỉ chụp được một phần thân con vật.
 
-Số lượng cho lần train baseline (bản dữ liệu thí nghiệm bổ sung 1.000 ảnh âm ở train, xem mục 6):
+Số lượng (`data/manifest.csv`, `data/swg_3class.json`):
 
 | Split | Ảnh | Chim | Khỉ | Chồn | Trống |
 |---|---:|---:|---:|---:|---:|
@@ -123,20 +123,7 @@ Demo: [Bảng đếm trên 9 ảnh val](docs/demo/dem.png) · [Nhật ký và �
 
 ## 6. Thử nghiệm thêm (tuỳ chọn)
 
-Thí nghiệm: thêm ảnh âm vào train để giảm báo nhầm trên nền, nguyên nhân chính của sai số đếm ở mục 4. Notebook: [notebooks/experiment_negatives.ipynb](notebooks/experiment_negatives.ipynb).
-
-Val và test giữ giống hệt lần baseline. Script kiểm tra cho thấy manifest val và test trùng khớp từng dòng, và không camera nào nằm ở hai split. Train giữ nguyên 4.200 ảnh cũ và thêm 1.000 ảnh âm có nhãn rỗng, lấy từ các camera thuộc train: 500 ảnh trống và 500 ảnh loài khác (lợn rừng, mang, sóc…). Ảnh mang nhãn mơ hồ như `unidentified_animal` hay `unidentified_mammal` bị loại, vì con vật trong đó có thể thuộc Chim, Khỉ hoặc Chồn.
-
-| Cấu hình | Train | Ngưỡng chọn trên val | Sai số đếm (val) | Recall nhỏ nhất (val) | Precision Chim / Khỉ / Chồn (val) |
-|---|---|---:|---:|---:|---|
-| `baseline` | 4.200 ảnh, 50 epoch | 0.10 | 54.10% | 0.8179 | 0.6319 / 0.6882 / 0.6841 |
-| `neg30` | + 1.000 ảnh âm, 30 epoch | Chờ log val | — | — | — |
-
-`neg30` thay đổi cả dữ liệu train và số epoch. Chênh lệch trên val sẽ phản ánh tác động kết hợp của hai thay đổi. Muốn tách riêng tác động của ảnh âm, cần thêm một lượt baseline 30 epoch với cùng cấu hình train.
-
-Thí nghiệm dùng cùng quy tắc chọn ngưỡng cho cả hai cấu hình. Trước hết chọn sai số đếm nhỏ nhất trong các ngưỡng giữ recall mọi lớp ≥ 0.85. Nếu không có ngưỡng đạt, hạ sàn xuống 0.80. Bảng val lần 1 cho thấy conf 0.05 cho sai số đếm 67,06%. Sau khi có đủ hai cấu hình, notebook sẽ ghi bảng so sánh vào `docs/experiment-val.csv`.
-
-Dòng baseline ở trên được tính bằng cách áp dụng quy tắc mới cho [bảng quét val đã lưu](docs/val-threshold-lan1.csv). Model và ngưỡng dùng cho kết quả test mục 4 vẫn là baseline ở conf 0.05. Việc chọn cấu hình cuối của thí nghiệm và báo cáo test lần hai cần log val của `neg30`.
+Bài chưa có thí nghiệm cải tiến nào được so sánh trên val. Bảng quét ngưỡng ([docs/val-threshold-lan1.csv](docs/val-threshold-lan1.csv)) chỉ cho thấy đánh đổi giữa recall và sai số đếm của model hiện tại. Kế hoạch tối ưu theo 3 bậc (không train lại, train lại với ảnh âm, model lớn hơn) nằm trong [docs/toi-uu.md](docs/toi-uu.md).
 
 ## 7. Hạn chế và bước tiếp
 
@@ -168,8 +155,6 @@ python src/download_data.py --splits test      # chỉ tải test, đủ để c
 # 3. Tái lập quy tắc baseline ở mục 4 khi đã có ảnh val và test
 python src/evaluate.py --split val --pick-threshold --baseline-rule --weights models/baseline.pt --tag replay
 python src/evaluate.py --split test --weights models/baseline.pt --conf-file models/conf-replay.txt --tag replay
-
-# Thí nghiệm mục 6: notebooks/experiment_negatives.ipynb (dữ liệu: --train-negatives 1000)
 
 # 4. App
 python -m streamlit run app.py

@@ -18,3 +18,5 @@ data/val.txt
 data/test.txt
 data/failed.txt
 data/sightings*.csv
+local/
+notebooks/experiment_negatives.ipynb

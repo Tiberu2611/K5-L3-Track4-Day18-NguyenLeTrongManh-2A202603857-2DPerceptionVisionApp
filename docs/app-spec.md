@@ -79,8 +79,6 @@ Cách chọn ngưỡng `t` trên val: lấy ngưỡng cho sai số đếm nhỏ 
 - 89% ảnh từ Lào, 11% từ Việt Nam, chụp trong các năm 2017–2020.
 - Tỷ lệ ghi nhận ban đêm (18h–6h, theo nhãn gốc): Khỉ 1%, Chim 6%, Chồn 69%.
 
-Thí nghiệm `--train-negatives 1000` bổ sung 500 ảnh trống và 500 ảnh loài khác ở các camera train. Danh sách val và test được giữ để so sánh cùng mẫu.
-
 ## 10. Rủi ro
 
 | Rủi ro | Bằng chứng | Cách xử lý |
