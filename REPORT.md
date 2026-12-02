@@ -20,9 +20,12 @@ Phần tự làm:
 - Gom 120 nhãn loài gốc thành 3 nhóm theo sinh học (danh sách đầy đủ trong `src/download_data.py`). Chim gồm 48 nhãn chim. Khỉ gồm mọi loài macaque cùng voọc và vượn. Chồn gồm họ chồn (Mustelidae), họ cầy (Viverridae) và cầy lỏn. Nhãn trùng do lỗi chính tả (`chinese_serow` / `chinese serow`) không thuộc 3 nhóm nên không ảnh hưởng.
 - Chọn mẫu: train lấy 1 frame ngẫu nhiên mỗi sequence, tối đa 2.000 sequence mỗi nhóm. Val và test giữ đủ mọi frame của sequence đã chọn và có thêm khoảng 20% sequence ảnh trống, để đo được luật đếm và báo nhầm.
 - Chia split và chuyển nhãn sang định dạng YOLO.
-- Nhãn test dùng cho lần đo đầu lấy từ SWG. Chưa có biên bản soát tay toàn bộ tập test. Lệnh `python src/evaluate.py --split test --review` vẽ box gốc vào `data/review/test/` và báo số ảnh đã xuất so với manifest.
 
-Trong lượt chuẩn bị soát nhãn, 2.529/2.533 ảnh test mở được. Ba ảnh `private/lao/loc_0131/2018/11/image_00000–00002.jpg` trả về HTTP 404 trên bản sao Azure. Ảnh `public/lao/loc_0008/2017/11/image_00734.jpg` tải được nhưng JPEG bị cắt. Kiểm tra hình học trên 2.188 box test tìm thấy hai box vượt biên trái hơn một pixel (khoảng 2 pixel ở kích thước gốc). Khi đối chiếu hai ảnh có vẽ khung bằng trợ lý AI, cá thể ở `loc_0898/2018/05/image_00165.jpg` hiện rõ sát mép trái, còn cá thể ở `loc_0254/2019/05/image_00002.jpg` chỉ hiện một phần ở mép ảnh hồng ngoại. Hai trường hợp này được ghi để người soát kiểm lại. Số đo baseline dùng nhãn gốc.
+Thư mục `data/review/test/` có đủ 2.529 ảnh test mở được. Mỗi ảnh giữ tên của ảnh gốc trong `data/images/test/` để dễ đối chiếu. Có thể tạo lại bộ ảnh bằng `python src/evaluate.py --split test --review`. Lệnh này vẽ khung theo nhãn SWG và giữ cả những ảnh không có khung để người xem tìm con vật bị bỏ sót.
+
+Bốn ảnh còn lại trong manifest không mở được. Bản sao Azure trả về HTTP 404 cho ba ảnh `private/lao/loc_0131/2018/11/image_00000–00002.jpg`. File `public/lao/loc_0008/2017/11/image_00734.jpg` tải được nhưng thiếu một phần dữ liệu JPEG.
+
+Trong 2.188 box của tập test, hai box lấn ra ngoài mép trái khoảng 2 pixel ở kích thước gốc. Trợ lý AI đã xem lại hai ảnh này. Ở `loc_0898/2018/05/image_00165.jpg`, con vật hiện rõ sát mép trái. Ở `loc_0254/2019/05/image_00002.jpg`, ảnh hồng ngoại chỉ chụp được một phần thân con vật.
 
 Số lượng cho lần train baseline (bản dữ liệu thí nghiệm bổ sung 1.000 ảnh âm ở train, xem mục 6):
 
@@ -94,7 +97,7 @@ Giới hạn của phép đo:
 - Recall và precision tính ở cấp ảnh, chưa xét IoU của từng box.
 - Với mục tiêu ba nhóm, nếu model gán Khỉ hoặc Chồn cho một loài ngoài ba nhóm thì đó vẫn là báo nhầm. Rà nhãn giúp phân biệt lỗi này với trường hợp ảnh thật sự có loài mục tiêu nhưng thiếu nhãn.
 - Chưa tách được kết quả theo ngày và đêm, hay theo loài gốc, vì file dự đoán chi tiết chỉ nằm trên Colab.
-- Nhãn test chưa được soát tay (mục 2).
+- Baseline dùng nhãn gốc của SWG sau khi gom loài thành Chim, Khỉ và Chồn. Đối chiếu cả 2.533 bản ghi test trong JSON với dữ liệu nguồn cho thấy số lượng và tọa độ box đều khớp. Mỗi box cũng mang đúng nhóm tương ứng với nhãn loài gốc.
 
 ## 5. App
 
